@@ -14,47 +14,47 @@ let server: ReturnType<typeof app.listen>;
 const stripped = { ok: true, secret: 'do-not-send' };
 
 describe('Response Validation', () => {
-    before((_, done) => {
-        server = app.listen(2001, async () => {
-            await schema.get('/date-res', {
-                res: Type.Object({
-                    when: Type.String()
-                })
-            }, async (_req, res) => {
-                res.json({ when: new Date(0) as unknown as string });
-            });
+    before(async () => {
+        await new Promise<void>((resolve) => {
+            server = app.listen(2001, () => { resolve(); });
+        });
 
-            await schema.get('/strip-res', {
-                res: Type.Object({
-                    ok: Type.Boolean()
-                })
-            }, async (_req, res) => {
-                res.json(stripped);
-            });
+        await schema.get('/date-res', {
+            res: Type.Object({
+                when: Type.String()
+            })
+        }, async (_req, res) => {
+            res.json({ when: new Date(0) as unknown as string });
+        });
 
-            await schema.get('/bad-res', {
-                res: Type.Object({
-                    ok: Type.Boolean()
-                })
-            }, async (_req, res) => {
-                res.json({ wrong: 1 } as unknown as { ok: boolean });
-            });
+        await schema.get('/strip-res', {
+            res: Type.Object({
+                ok: Type.Boolean()
+            })
+        }, async (_req, res) => {
+            res.json(stripped);
+        });
 
-            await schema.get('/created-res', {
-                res: Type.Object({
-                    ok: Type.Boolean()
-                })
-            }, async (_req, res) => {
-                res.status(201).json({ anything: 'goes', when: new Date(0) } as unknown as { ok: boolean });
-            });
+        await schema.get('/bad-res', {
+            res: Type.Object({
+                ok: Type.Boolean()
+            })
+        }, async (_req, res) => {
+            res.json({ wrong: 1 } as unknown as { ok: boolean });
+        });
 
-            await schema.get('/any-res', {
-                res: Type.Any()
-            }, async (_req, res) => {
-                res.json({ when: new Date(0), extra: 'kept' });
-            });
+        await schema.get('/created-res', {
+            res: Type.Object({
+                ok: Type.Boolean()
+            })
+        }, async (_req, res) => {
+            res.status(201).json({ anything: 'goes', when: new Date(0) } as unknown as { ok: boolean });
+        });
 
-            done();
+        await schema.get('/any-res', {
+            res: Type.Any()
+        }, async (_req, res) => {
+            res.json({ when: new Date(0), extra: 'kept' });
         });
     });
 

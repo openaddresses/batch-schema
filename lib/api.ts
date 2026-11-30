@@ -1,12 +1,22 @@
 import Err from '@openaddresses/batch-error';
 import Schema from './schema.js'
-import { OpenAPIV3 as Doc } from 'openapi-types'
 import { Type } from '@sinclair/typebox'
+
+const Method = Type.Union([
+    Type.Literal('GET'),
+    Type.Literal('PUT'),
+    Type.Literal('POST'),
+    Type.Literal('DELETE'),
+    Type.Literal('OPTIONS'),
+    Type.Literal('HEAD'),
+    Type.Literal('PATCH'),
+    Type.Literal('TRACE')
+]);
 
 export default async function router(schema: Schema) {
     await schema.get('/schema', {
         query: Type.Object({
-            method: Type.Optional(Type.Uppercase(Type.Enum(Doc.HttpMethods))),
+            method: Type.Optional(Method),
             url: Type.Optional(Type.String())
         }),
         res: Type.Any(),
@@ -17,7 +27,7 @@ export default async function router(schema: Schema) {
 
             Note: If url or method params are used, they must be used together
         `
-    }, async (req, res) => {
+    }, (req, res) => {
         try {
             if (req.query.url && req.query.method) {
                 res.json(schema.query(req.query.method, req.query.url));
@@ -27,18 +37,18 @@ export default async function router(schema: Schema) {
                 res.json(schema.list());
             }
         } catch (err) {
-            return Err.respond(err, res);
+            Err.respond(err, res);
         }
     });
 
     await schema.get('/openapi', {
         description: 'Return a OpenAPI Schema for the API',
         res: Type.Any(),
-    }, async (req, res) => {
+    }, (_req, res) => {
         try {
             res.json(schema.docs.base);
         } catch (err) {
-            return Err.respond(err, res);
+            Err.respond(err, res);
         }
     });
 }

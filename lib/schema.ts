@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import type { Request, Response } from 'express';
-import path from 'node:path';
+import nodePath from 'node:path';
 import morgan from 'morgan';
 import bodyparser from 'body-parser';
 import Err from '@openaddresses/batch-error';
@@ -13,7 +13,7 @@ import { Ajv } from 'ajv'
 import type { ErrorObject, ValidateFunction } from 'ajv'
 import addFormatsModule from 'ajv-formats'
 import type { RequestValidation, NormalizedBody, RouteSecurity, SecurityRequirement, SecurityHandlers, SecurityLocals } from './types.js';
-import { normalizeBody, matchContentType } from './types.js';
+import { normalizeBody, matchContentType, isObject } from './types.js';
 import type { OpenAPIDocumentInput } from './openapi.js'
 import SchemaAPI from './api.js';
 import Docs from './openapi.js';
@@ -27,6 +27,7 @@ const ajv = new Ajv({
     discriminator: true
 });
 
+// oxlint-disable-next-line typescript/no-unsafe-call
 addFormatsModule.default(ajv);
 
 export type ErrorListItem = { type: 'Body' | 'Query' | 'Params'; errors: ErrorObject[] };
@@ -61,10 +62,12 @@ const MAX_LOGGED_RESPONSE = 4096;
  * caller's object must be protected. A single-pass clone does both without
  * the cost of JSON.parse(JSON.stringify()) building an intermediate string.
  */
-function jsonClone(value: unknown, seen?: Set<object>): unknown {
-    if (value !== null && typeof value === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
-        value = (value as { toJSON: () => unknown }).toJSON();
-    }
+function hasToJSON(value: unknown): value is { toJSON: () => unknown } {
+    return isObject(value) && typeof value.toJSON === 'function';
+}
+
+function jsonClone(input: unknown, seen: Set<object> = new Set()): unknown {
+    const value = hasToJSON(input) ? input.toJSON() : input;
 
     if (value === null) return null;
 
@@ -78,33 +81,43 @@ function jsonClone(value: unknown, seen?: Set<object>): unknown {
             throw new TypeError('Do not know how to serialize a BigInt');
         case 'object':
             break;
-        default:
-            return undefined; // undefined | function | symbol are omitted, as in JSON.stringify
+        // Omitted, as in JSON.stringify
+        case 'undefined':
+        case 'function':
+        case 'symbol':
+            return undefined;
     }
 
-    if (!seen) seen = new Set();
-    if (seen.has(value as object)) throw new TypeError('Converting circular structure to JSON');
-    seen.add(value as object);
+    if (seen.has(value)) throw new TypeError('Converting circular structure to JSON');
+    seen.add(value);
 
     let out: unknown;
     if (Array.isArray(value)) {
-        const arr = new Array(value.length);
+        const arr: Array<unknown> = [];
         for (let i = 0; i < value.length; i++) {
-            const v = jsonClone(value[i], seen);
-            arr[i] = v === undefined ? null : v;
+            arr.push(jsonClone(value[i], seen) ?? null);
         }
         out = arr;
     } else {
         const obj: Record<string, unknown> = {};
-        for (const key of Object.keys(value)) {
-            const v = jsonClone((value as Record<string, unknown>)[key], seen);
+        const entries: Array<[string, unknown]> = Object.entries(value);
+        for (const [key, child] of entries) {
+            const v = jsonClone(child, seen);
             if (v !== undefined) obj[key] = v;
         }
         out = obj;
     }
 
-    seen.delete(value as object);
+    seen.delete(value);
     return out;
+}
+
+function isSecurity(value: unknown): value is ReadonlyArray<SecurityRequirement> {
+    return Array.isArray(value) && value.every((entry) => isObject(entry));
+}
+
+function isRouteModule(value: unknown): value is { default: (schema: unknown, config: unknown) => unknown } {
+    return isObject(value) && typeof value.default === 'function';
 }
 
 /**
@@ -113,21 +126,27 @@ function jsonClone(value: unknown, seen?: Set<object>): unknown {
  * error page. Only errors that are already public (a batch-error, or a 4xx
  * http-error marked `expose`) keep their status and message
  */
-const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => { // eslint-disable-line @typescript-eslint/no-unused-vars
-    if (err && typeof err === 'object' && !Object.hasOwn(err, 'safe')) {
+const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next) => {
+    if (isObject(err) && !Object.hasOwn(err, 'safe')) {
         const status = Number(err.status);
 
         if (err.expose === true && status >= 400 && status < 500) {
-            return Err.respond(new Err(status, null, String(err.message), false), res);
+            Err.respond(new Err(status, null, String(err.message), false), res);
+            return;
         }
 
         console.error(err);
 
-        if (res.headersSent) return res.end();
-        return res.status(500).json({ status: 500, message: 'Internal Server Error', messages: [] });
+        if (res.headersSent) {
+            res.end();
+            return;
+        }
+
+        res.status(500).json({ status: 500, message: 'Internal Server Error', messages: [] });
+        return;
     }
 
-    return Err.respond(err, res);
+    Err.respond(err, res);
 };
 
 /**
@@ -144,7 +163,7 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => { // eslint
  *
  * @param {URL} [opts.apidoc] apidoc file location
  */
-// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+// oxlint-disable-next-line typescript/no-empty-object-type, typescript/ban-types
 export default class Schemas<THandlers extends SecurityHandlers = {}> {
     router: Router;
     docs: Docs;
@@ -155,7 +174,7 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
     parsers: Array<RequestHandler>;
 
     validationError(method: Doc.HttpMethods, path: string) {
-        return new Err(400, null, `Validation Error ${String(method).toUpperCase()} ${path}`);
+        return new Err(400, null, `Validation Error ${method.toUpperCase()} ${path}`);
     }
 
     /**
@@ -210,14 +229,12 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
         const matched = matchContentType(raw, compiled.matcher);
         const validator = matched ? compiled.validators.get(matched) : undefined;
 
-        if (!validator) {
+        if (validator === undefined) {
             return new Err(400, null, `Content-Type ${raw || '(none)'} not supported. Supported: ${compiled.supported}`);
         }
 
-        if (validator !== true) {
-            if (!validator(req.body)) {
-                errors.push({ type: 'Body', errors: validator.errors as ErrorObject[] });
-            }
+        if (validator !== true && !validator(req.body)) {
+            errors.push({ type: 'Body', errors: validator.errors ?? [] });
         }
 
         return null;
@@ -236,7 +253,8 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             securityHandlers?: THandlers;
         } = {}
     ) {
-        if (!router) throw new Error('Router Param Required');
+        const given: unknown = router;
+        if (given === undefined || given === null) throw new Error('Router Param Required');
 
         this.router = router;
 
@@ -244,31 +262,28 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
         this.securityHandlers = opts.securityHandlers;
 
         if (opts.logging !== false) {
-            const { format = 'combined', ...morganOptions } = opts.logging && typeof opts.logging === 'object' ? opts.logging : {};
+            const { format = 'combined', ...morganOptions } = typeof opts.logging === 'object' ? opts.logging : {};
 
-            // morgan's overloads don't accept the string | FormatFn union directly
-            this.router.use(morgan(format as string, morganOptions));
+            this.router.use(typeof format === 'string' ? morgan(format, morganOptions) : morgan(format, morganOptions));
         }
 
         // Applied per route, after its security handlers, so a request is never parsed before it is authorized
+        const limit = `${opts.limit === undefined || opts.limit === 0 || Number.isNaN(opts.limit) ? 50 : opts.limit}mb`;
+
         this.parsers = [
-            bodyparser.urlencoded({ extended: true, limit: `${opts.limit || 50}mb` }),
-            bodyparser.json({ limit: `${opts.limit || 50}mb` }),
+            bodyparser.urlencoded({ extended: true, limit }),
+            bodyparser.json({ limit }),
             bodyparser.text({
-                limit: `${opts.limit || 50}mb`,
+                limit,
                 type: ['text/*', 'application/xml', 'application/*+xml']
             }),
             bodyparser.raw({
-                limit: `${opts.limit || 50}mb`,
+                limit,
                 type: ['application/octet-stream']
             })
         ];
 
-        if (opts.error) {
-            this.error = opts.error;
-        } else {
-            this.error = {};
-        }
+        this.error = opts.error ?? {};
 
         this.docs = new Docs(opts.openapi, {
             prefix: this.prefix,
@@ -278,8 +293,13 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
         this.schemas = new Map();
 
         if (this.securityHandlers && this.docs.base.security) {
-            this.checkSecurity(this.docs.base.security as RouteSecurity, 'Document level security');
+            this.checkSecurity(this.documentSecurity(), 'Document level security');
         }
+    }
+
+    private documentSecurity(): RouteSecurity {
+        const security = this.docs.base.security;
+        return isSecurity(security) ? security : undefined;
     }
 
     /**
@@ -291,11 +311,11 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             throw new Error(`${label} must declare security when securityHandlers are set - use [] for a public route`);
         }
 
-        const schemes = this.docs.base.components.securitySchemes || {};
+        const schemes = this.docs.base.components.securitySchemes ?? {};
 
         for (const requirement of security) {
             const names = Object.keys(requirement).filter(name => requirement[name] !== undefined);
-            if (!names.length) throw new Error(`${label} has an empty Security Requirement - use [] for a public route`);
+            if (names.length === 0) throw new Error(`${label} has an empty Security Requirement - use [] for a public route`);
 
             for (const name of names) {
                 if (!Object.hasOwn(schemes, name)) {
@@ -320,10 +340,12 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
         security: ReadonlyArray<SecurityRequirement>,
         route: { method: string; path: string }
     ): Promise<Record<string, unknown>> {
-        if (!security.length) return {};
+        if (security.length === 0) return {};
 
-        const handlers = this.securityHandlers as SecurityHandlers;
-        let failure: { status: number } | undefined;
+        const handlers: SecurityHandlers | undefined = this.securityHandlers;
+        if (!handlers) throw new Error('Security Handlers are not configured');
+
+        let failure: { status: number; error: unknown } | undefined;
 
         for (const requirement of security) {
             const auth: Record<string, unknown> = {};
@@ -333,20 +355,20 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
                 const scopes = requirement[name];
                 if (scopes === undefined) continue;
 
-                let error: { status: number } | undefined;
+                let error: { status: number; error: unknown } | undefined;
 
                 try {
-                    const principal = await handlers[name](req, [...scopes], route);
+                    const principal: unknown = await handlers[name](req, [...scopes], route);
 
                     if (principal === null || principal === undefined || principal === false) {
-                        error = new Err(401, null, 'Authentication Required');
+                        error = { status: 401, error: new Err(401, null, 'Authentication Required') };
                     } else {
                         auth[name] = principal;
                     }
                 } catch (err) {
-                    const status = typeof err === 'object' && err !== null ? Number((err as { status?: unknown }).status) : NaN;
+                    const status = isObject(err) ? Number(err.status) : Number.NaN;
                     if (status !== 401 && status !== 403) throw err;
-                    error = err as { status: number };
+                    error = { status, error: err };
                 }
 
                 if (error) {
@@ -359,23 +381,23 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             if (satisfied) return auth;
         }
 
-        if (failure && failure.status === 401) {
-            const schemes = (this.docs.base.components.securitySchemes || {}) as Record<string, { type?: string; scheme?: string }>;
+        if (failure?.status === 401) {
+            const schemes: Record<string, unknown> = this.docs.base.components.securitySchemes ?? {};
             const challenges = new Set<string>();
 
             for (const requirement of security) {
                 for (const name of Object.keys(requirement)) {
                     const scheme = schemes[name];
-                    if (scheme && scheme.type === 'http' && scheme.scheme) {
+                    if (isObject(scheme) && scheme.type === 'http' && typeof scheme.scheme === 'string' && scheme.scheme !== '') {
                         challenges.add(scheme.scheme.charAt(0).toUpperCase() + scheme.scheme.slice(1).toLowerCase());
                     }
                 }
             }
 
-            if (challenges.size) res.setHeader('WWW-Authenticate', Array.from(challenges).join(', '));
+            if (challenges.size > 0) res.setHeader('WWW-Authenticate', Array.from(challenges).join(', '));
         }
 
-        throw failure;
+        throw failure?.error;
     }
 
     normalizeValidation<TParams extends TSchema, TQuery extends TSchema, TBody extends TSchema, TResponse extends TSchema, TSecurity extends RouteSecurity = RouteSecurity>(
@@ -400,21 +422,23 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
      * @param {Object}  opts        Options Object
      * @param {boolean} opts.silent     Squelch StdOut
      */
-    async load<T>(dirpath: string | URL, config: T, opts: {
+    // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
+    async load<T>(dirpath: string | URL, config: T, opts?: {
         silent: boolean;
-    } = {
-        silent: false
     }) {
-        if (dirpath instanceof URL) dirpath = dirpath.pathname;
-        else dirpath = String(dirpath);
+        const dir = dirpath instanceof URL ? dirpath.pathname : dirpath;
 
-        const routes: Array<Promise<(schema: Schemas<THandlers>, config: T) => void>> = [];
+        const routes: Array<unknown> = [];
 
         // Load dynamic routes directory
-        for (const r of fs.readdirSync(dirpath)) {
-            if (!opts.silent) console.log(`ok - loaded routes/${r}`);
-            if (!['.ts', '.js'].includes(path.parse(r).ext)) continue;
-            routes.push((await import(path.resolve(dirpath, r))).default(this, config));
+        for (const r of fs.readdirSync(dir)) {
+            if (opts?.silent !== true) console.log(`ok - loaded routes/${r}`);
+            if (!['.ts', '.js'].includes(nodePath.parse(r).ext)) continue;
+
+            const route: unknown = await import(nodePath.resolve(dir, r));
+            if (!isRouteModule(route)) throw new TypeError(`routes/${r} does not have a default export function`);
+
+            routes.push(route.default(this, config));
         }
 
         await Promise.all(routes);
@@ -430,10 +454,10 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
      * @param {Object}  opts        Options Object
      * @param {boolean} opts.silent     Squelch StdOut
      */
-    async blueprint<T>(bp_fn: (schema: Schemas<THandlers>, config?: T) => Promise<void>, config?: T, opts: {
+    async blueprint<T>(bp_fn: (schema: Schemas<THandlers>, config?: T) => Promise<void>, config?: T, opts?: {
         silent: boolean;
-    } = { silent: false }) {
-        if (!opts.silent) console.log(`ok - loaded blueprint`);
+    }) {
+        if (opts?.silent !== true) console.log(`ok - loaded blueprint`);
         await bp_fn(this, config);
     }
 
@@ -461,7 +485,7 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
         handler: RequestHandler<Static<TParams>, Static<TResponse>, Static<TBody>, Static<TQuery>, SecurityLocals<THandlers, TSecurity>>,
         allowBody: boolean
     ): void {
-        const methodUpper = String(method).toUpperCase();
+        const methodUpper = method.toUpperCase();
 
         try {
             const validation = this.normalizeValidation(opts);
@@ -470,8 +494,8 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             this.schemas.set(`${methodUpper} ${path}`, validation);
 
             const resValidation = this.compileResponseValidation(validation.res);
-            const paramsValidation = validation.params && ajv.compile(validation.params);
-            const queryValidation = validation.query && ajv.compile(validation.query);
+            const paramsValidation = validation.params ? ajv.compile(validation.params) : undefined;
+            const queryValidation = validation.query ? ajv.compile(validation.query) : undefined;
 
             let bodyValidation: CompiledBodyValidation | null = null;
             if (allowBody) {
@@ -481,57 +505,68 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             }
 
             const security = this.securityHandlers
-                ? this.checkSecurity(validation.security || (this.docs.base.security as RouteSecurity), `${methodUpper} ${path}`)
+                ? this.checkSecurity(validation.security ?? this.documentSecurity(), `${methodUpper} ${path}`)
                 : null;
             const authorizeRoute = { method: methodUpper, path };
 
             const validated: RequestHandler = (req, res, next) => {
-                if (req.query) { // Ref: https://github.com/cdimascio/express-openapi-validator/issues/969
-                    Object.defineProperty(req, 'query', {
-                        writable: true,
-                        value: { ...req.query },
-                    })
-                }
+                // Ref: https://github.com/cdimascio/express-openapi-validator/issues/969
+                Object.defineProperty(req, 'query', {
+                    writable: true,
+                    value: { ...req.query },
+                })
 
                 const errors: Array<ErrorListItem> = [];
-                if (paramsValidation && !paramsValidation(req.params)) errors.push({ type: 'Params', errors: paramsValidation.errors as ErrorObject[] });
-                if (queryValidation && !queryValidation(req.query)) errors.push({ type: 'Query', errors: queryValidation.errors as ErrorObject[] });
+                if (paramsValidation && !paramsValidation(req.params)) errors.push({ type: 'Params', errors: paramsValidation.errors ?? [] });
+                if (queryValidation && !queryValidation(req.query)) errors.push({ type: 'Query', errors: queryValidation.errors ?? [] });
                 if (bodyValidation) {
                     const ctErr = this.validateBody(req, bodyValidation, errors, { required: validation.bodyRequired });
-                    if (ctErr) return Err.respond(ctErr, res);
+                    if (ctErr) {
+                        Err.respond(ctErr, res);
+                        return undefined;
+                    }
                 }
-                if (errors.length) return Err.respond(this.validationError(method, path), res, errors);
+                if (errors.length > 0) {
+                    Err.respond(this.validationError(method, path), res, errors);
+                    return undefined;
+                }
 
                 if (resValidation) {
                     const json = res.json;
-                    res.json = function(obj) {
-                        if (res.statusCode === null || res.statusCode === 200) {
-                            obj = jsonClone(obj); // Date => String needs to happen before validation
-                            if (!resValidation(obj)) {
-                                res.status(400);
-                                const logged = JSON.stringify(obj);
-                                console.error(`Response Validation Error: ${methodUpper} ${path}: ${logged && logged.length > MAX_LOGGED_RESPONSE ? logged.slice(0, MAX_LOGGED_RESPONSE) + '... (truncated)' : logged}`);
-                                return json.call(this, { type: 'Response', errors: resValidation.errors as ErrorObject[] });
-                            }
+                    res.json = function(obj: unknown) {
+                        if (res.statusCode !== 200) return json.call(this, obj);
+
+                        // Date => String needs to happen before validation
+                        const cloned = jsonClone(obj);
+                        if (!resValidation(cloned)) {
+                            res.status(400);
+                            const logged = JSON.stringify(cloned);
+                            console.error(`Response Validation Error: ${methodUpper} ${path}: ${logged && logged.length > MAX_LOGGED_RESPONSE ? logged.slice(0, MAX_LOGGED_RESPONSE) + '... (truncated)' : logged}`);
+                            return json.call(this, { type: 'Response', errors: resValidation.errors ?? [] });
                         }
-                        return json.call(this, obj);
+
+                        return json.call(this, cloned);
                     };
                 }
 
+                // oxlint-disable-next-line typescript/no-unsafe-type-assertion
                 return (handler as unknown as RequestHandler)(req, res, next);
             };
 
             const chain: Array<RequestHandler | ErrorRequestHandler> = [...this.parsers, validated, errorHandler];
 
             if (security) {
-                const authorizer: RequestHandler = async (req, res, next) => {
-                    try {
-                        res.locals.auth = await this.authorize(req, res, security, authorizeRoute);
-                    } catch (err) {
-                        return Err.respond(err, res);
-                    }
+                const authorizer: RequestHandler = (req, res, next) => {
+                    void (async () => {
+                        try {
+                            res.locals.auth = await this.authorize(req, res, security, authorizeRoute);
+                        } catch (err) {
+                            Err.respond(err, res);
+                            return;
+                        }
 
-                    next();
+                        next();
+                    })();
                 };
 
                 chain.unshift(authorizer);
@@ -595,23 +630,23 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
     }
 
 
-    query(method: Doc.HttpMethods, url: string): {
+    query(method: string, url: string): {
         deprecated?: boolean;
         query?: object;
         body?: object;
         res?: object;
     } {
-        if (!this.schemas.has(`${method} ${url}`)) {
-            return {};
-        }
+        const validation = this.schemas.get(`${method} ${url}`);
+        if (!validation) return {};
 
-        const schema = JSON.parse(JSON.stringify(this.schemas.get(`${method} ${url}`)));
+        const schema: unknown = JSON.parse(JSON.stringify(validation));
+        if (!isObject(schema)) return {};
 
         return {
-            deprecated: schema.deprecated,
-            query: schema.query,
-            body: schema.body,
-            res: schema.res
+            deprecated: typeof schema.deprecated === 'boolean' ? schema.deprecated : undefined,
+            query: isObject(schema.query) ? schema.query : undefined,
+            body: isObject(schema.body) ? schema.body : undefined,
+            res: isObject(schema.res) ? schema.res : undefined
         };
     }
 
@@ -630,14 +665,11 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             }
         } = {};
 
-        for (const key of this.schemas.keys()) {
-            const schema = this.schemas.get(key);
-            if (!schema) continue;
-
+        for (const [key, schema] of this.schemas) {
             lite[key] = {
-                body: !!schema.body,
-                query: !!schema.query,
-                res: !!schema.res
+                body: schema.body !== undefined,
+                query: schema.query !== undefined,
+                res: schema.res !== undefined
             };
         }
 

@@ -12,6 +12,14 @@
 
 ### Pending Release
 
+### v10.32.0 - 2026-11-30
+
+- :rocket: Remove unused `glob` dependency
+- :arrow_up: Update `@types/body-parser` to 2.x and build with TypeScript 7
+- :rocket: Replace ESLint with type-aware oxlint
+- :bug: A query property is only documented as `required` when it sets `required: true` or is listed in the query schema's `required` array
+- :bug: Type the `method` query parameter of `GET /schema` as the upper case HTTP methods - `schema.query()` accepts any string
+
 ### v10.31.0 - 2026-11-12
 
 - :rocket: Errors thrown by a body parser or a route handler are returned as a batch-error JSON body instead of Express's default HTML error page - unexpected errors become a 500 `Internal Server Error` without their message or stack

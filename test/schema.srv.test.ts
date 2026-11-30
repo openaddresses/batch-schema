@@ -12,124 +12,125 @@ app.use('/api', schema.router);
 let server: ReturnType<typeof app.listen>;
 
 describe('Schema Server', () => {
-    before((_, done) => {
-        server = app.listen(2000, async () => {
-            await schema.get('/legacy', {
-                deprecated: true,
-                description: 'Legacy route',
-                res: Type.Object({
-                    ok: Type.Boolean()
-                })
-            }, async (_, res) => {
-                res.json({ ok: true });
-            });
-
-            await schema.get('/secured', {
-                description: 'Route with operation level security',
-                security: [
-                    { bearerAuth: [] },
-                    { layerAuth: ['search:read'] }
-                ],
-                res: Type.Object({ ok: Type.Boolean() })
-            }, async (_, res) => {
-                res.json({ ok: true });
-            });
-
-            await schema.post('/json-only', {
-                description: 'Backwards compatible JSON body',
-                body: Type.Object({
-                    name: Type.String()
-                }),
-                res: Type.Object({ ok: Type.Boolean() })
-            }, async (req, res) => {
-                res.json({ ok: typeof req.body.name === 'string' });
-            });
-
-            await schema.post('/multi-body', {
-                description: 'Multi content-type body',
-                body: {
-                    'application/json': Type.Object({ name: Type.String() }),
-                    'text/xml': true
-                },
-                res: Type.Object({
-                    contentType: Type.String(),
-                    body: Type.Any()
-                })
-            }, async (req, res) => {
-                res.json({
-                    contentType: (req.headers['content-type'] || '').split(';')[0],
-                    body: req.body
-                });
-            });
-
-            await schema.post('/wildcard-body', {
-                description: 'Wildcard content-type body',
-                body: {
-                    'application/json': Type.Object({ name: Type.String() }),
-                    'text/*': true
-                },
-                res: Type.Object({
-                    contentType: Type.String(),
-                    body: Type.Any()
-                })
-            }, async (req, res) => {
-                res.json({
-                    contentType: (req.headers['content-type'] || '').split(';')[0],
-                    body: req.body
-                });
-            });
-
-            await schema.post('/optional-body', {
-                description: 'Optional body',
-                body: Type.Object({ name: Type.String() }),
-                bodyRequired: false,
-                res: Type.Object({ ok: Type.Boolean() })
-            }, async (_req, res) => {
-                res.json({ ok: true });
-            });
-
-            await schema.post('/with-examples', {
-                description: 'Body with examples in OpenAPI',
-                body: {
-                    'application/json': {
-                        schema: Type.Object({ name: Type.String() }),
-                        example: { name: 'sample' },
-                        examples: {
-                            primary: { summary: 'Primary', value: { name: 'alice' } },
-                            secondary: { summary: 'Secondary', value: { name: 'bob' } }
-                        }
-                    }
-                },
-                res: Type.Object({ ok: Type.Boolean() })
-            }, async (_req, res) => {
-                res.json({ ok: true });
-            });
-
-            await schema.post('/discriminated', {
-                description: 'Discriminated oneOf body',
-                body: Type.Unsafe({
-                    discriminator: { propertyName: 'kind' },
-                    oneOf: [
-                        Type.Object({
-                            kind: Type.Literal('point'),
-                            x: Type.Number()
-                        }),
-                        Type.Object({
-                            kind: Type.Literal('line'),
-                            points: Type.Array(Type.Number())
-                        })
-                    ]
-                }),
-                res: Type.Object({
-                    body: Type.Any()
-                })
-            }, async (req, res) => {
-                res.json({ body: req.body });
-            });
-
-            await schema.api();
-            done();
+    before(async () => {
+        await new Promise<void>((resolve) => {
+            server = app.listen(2000, () => { resolve(); });
         });
+
+        await schema.get('/legacy', {
+            deprecated: true,
+            description: 'Legacy route',
+            res: Type.Object({
+                ok: Type.Boolean()
+            })
+        }, async (_, res) => {
+            res.json({ ok: true });
+        });
+
+        await schema.get('/secured', {
+            description: 'Route with operation level security',
+            security: [
+                { bearerAuth: [] },
+                { layerAuth: ['search:read'] }
+            ],
+            res: Type.Object({ ok: Type.Boolean() })
+        }, async (_, res) => {
+            res.json({ ok: true });
+        });
+
+        await schema.post('/json-only', {
+            description: 'Backwards compatible JSON body',
+            body: Type.Object({
+                name: Type.String()
+            }),
+            res: Type.Object({ ok: Type.Boolean() })
+        }, async (req, res) => {
+            res.json({ ok: typeof req.body.name === 'string' });
+        });
+
+        await schema.post('/multi-body', {
+            description: 'Multi content-type body',
+            body: {
+                'application/json': Type.Object({ name: Type.String() }),
+                'text/xml': true
+            },
+            res: Type.Object({
+                contentType: Type.String(),
+                body: Type.Any()
+            })
+        }, async (req, res) => {
+            res.json({
+                contentType: (req.headers['content-type'] || '').split(';')[0],
+                body: req.body
+            });
+        });
+
+        await schema.post('/wildcard-body', {
+            description: 'Wildcard content-type body',
+            body: {
+                'application/json': Type.Object({ name: Type.String() }),
+                'text/*': true
+            },
+            res: Type.Object({
+                contentType: Type.String(),
+                body: Type.Any()
+            })
+        }, async (req, res) => {
+            res.json({
+                contentType: (req.headers['content-type'] || '').split(';')[0],
+                body: req.body
+            });
+        });
+
+        await schema.post('/optional-body', {
+            description: 'Optional body',
+            body: Type.Object({ name: Type.String() }),
+            bodyRequired: false,
+            res: Type.Object({ ok: Type.Boolean() })
+        }, async (_req, res) => {
+            res.json({ ok: true });
+        });
+
+        await schema.post('/with-examples', {
+            description: 'Body with examples in OpenAPI',
+            body: {
+                'application/json': {
+                    schema: Type.Object({ name: Type.String() }),
+                    example: { name: 'sample' },
+                    examples: {
+                        primary: { summary: 'Primary', value: { name: 'alice' } },
+                        secondary: { summary: 'Secondary', value: { name: 'bob' } }
+                    }
+                }
+            },
+            res: Type.Object({ ok: Type.Boolean() })
+        }, async (_req, res) => {
+            res.json({ ok: true });
+        });
+
+        await schema.post('/discriminated', {
+            description: 'Discriminated oneOf body',
+            body: Type.Unsafe({
+                discriminator: { propertyName: 'kind' },
+                oneOf: [
+                    Type.Object({
+                        kind: Type.Literal('point'),
+                        x: Type.Number()
+                    }),
+                    Type.Object({
+                        kind: Type.Literal('line'),
+                        points: Type.Array(Type.Number())
+                    })
+                ]
+            }),
+            res: Type.Object({
+                body: Type.Any()
+            })
+        }, async (req, res) => {
+            res.json({ body: req.body });
+        });
+
+        await schema.api();
     });
 
     after(() => {

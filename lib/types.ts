@@ -39,7 +39,11 @@ export type NormalizedBody = Record<string, Required<Pick<BodyEntryConfig, 'sche
  * distinguish a schema from a content-type-keyed body record.
  */
 export function isTSchema(value: unknown): value is TSchema {
-    return !!value && typeof value === 'object' && Kind in (value as object);
+    return typeof value === 'object' && value !== null && Kind in value;
+}
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null;
 }
 
 function normalizeEntry(entry: BodyEntry): NormalizedBody[string] {
@@ -74,13 +78,13 @@ export function matchContentType(
     normalized: NormalizedBody
 ): string | undefined {
     if (!incoming) {
-        return normalized['*/*'] ? '*/*' : undefined;
+        return Object.hasOwn(normalized, '*/*') ? '*/*' : undefined;
     }
-    if (normalized[incoming]) return incoming;
+    if (Object.hasOwn(normalized, incoming)) return incoming;
 
     const [type] = incoming.split('/');
-    if (type && normalized[`${type}/*`]) return `${type}/*`;
-    if (normalized['*/*']) return '*/*';
+    if (type && Object.hasOwn(normalized, `${type}/*`)) return `${type}/*`;
+    if (Object.hasOwn(normalized, '*/*')) return '*/*';
     return undefined;
 }
 
@@ -107,7 +111,7 @@ export type SecurityHandler<TPrincipal = unknown> = (
     route: SecurityRoute
 ) => TPrincipal | null | undefined | false | Promise<TPrincipal | null | undefined | false>;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// oxlint-disable-next-line typescript/no-explicit-any
 export type SecurityHandlers = Record<string, SecurityHandler<any>>;
 
 export type SecurityPrincipal<THandler> = THandler extends (...args: never[]) => infer R ? Exclude<NonNullable<Awaited<R>>, false> : never;
@@ -140,9 +144,9 @@ export type SecurityAuth<THandlers, TSecurity> =
  * configured so handlers annotated with plain Express types keep compiling
  */
 export type SecurityLocals<THandlers, TSecurity> = [keyof THandlers] extends [never]
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // oxlint-disable-next-line typescript/no-explicit-any
     ? Record<string, any>
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // oxlint-disable-next-line typescript/no-explicit-any
     : Record<string, any> & { auth: SecurityAuth<THandlers, TSecurity> };
 
 export type RouteSecurity = ReadonlyArray<SecurityRequirement> | undefined;

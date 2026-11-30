@@ -73,7 +73,7 @@ describe('Security Handlers', () => {
             const user: User | undefined = res.locals.auth.userAuth;
             const machine: Machine | undefined = res.locals.auth.machineAuth;
 
-            res.json({ user, machine: machine || null });
+            res.json({ user, machine: machine ?? null });
         });
 
         await schema.get('/scoped/:id', {
@@ -160,8 +160,8 @@ describe('Security Handlers', () => {
         });
         schemaUnset.not_found();
 
-        await new Promise<void>((resolve) => { servers.push(app.listen(PORT, () => resolve())); });
-        await new Promise<void>((resolve) => { servers.push(appUnset.listen(PORT_UNSET, () => resolve())); });
+        await new Promise<void>((resolve) => { servers.push(app.listen(PORT, () => { resolve(); })); });
+        await new Promise<void>((resolve) => { servers.push(appUnset.listen(PORT_UNSET, () => { resolve(); })); });
     });
 
     after(() => {

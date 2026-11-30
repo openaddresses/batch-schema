@@ -36,6 +36,7 @@ describe('Error Handler', () => {
         });
 
         await schema.get('/string', {}, async () => {
+            // oxlint-disable-next-line no-throw-literal, typescript/only-throw-error
             throw 'secret string';
         });
 
@@ -45,7 +46,7 @@ describe('Error Handler', () => {
             res.json({ name: req.body.name });
         });
 
-        await new Promise<void>((resolve) => { server = app.listen(PORT, () => resolve()); });
+        await new Promise<void>((resolve) => { server = app.listen(PORT, () => { resolve(); }); });
     });
 
     after(() => {

@@ -37,7 +37,7 @@ describe('Logging', () => {
             });
 
             await new Promise<void>((resolve) => {
-                servers.push(c.app.listen(c.port, () => resolve()));
+                servers.push(c.app.listen(c.port, () => { resolve(); }));
             });
         }
     });
@@ -48,7 +48,7 @@ describe('Logging', () => {
 
     it('defaults to the combined format', async () => {
         await (await fetch('http://localhost:2011/api/ping')).json();
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => { setImmediate(resolve); });
 
         assert.equal(combined.length, 1);
         assert.match(combined[0], /^\S+ - - \[.*\] "GET \/api\/ping HTTP\/1\.1" 200 \d+ "-" ".*"$/);
@@ -56,14 +56,14 @@ describe('Logging', () => {
 
     it('accepts a format string', async () => {
         await (await fetch('http://localhost:2012/api/ping')).json();
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => { setImmediate(resolve); });
 
         assert.deepEqual(custom, ['GET /api/ping 200 "custom"']);
     });
 
     it('accepts a format function', async () => {
         await (await fetch('http://localhost:2013/api/ping')).json();
-        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => { setImmediate(resolve); });
 
         assert.deepEqual(fn, ['fn GET 200']);
     });
