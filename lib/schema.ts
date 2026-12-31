@@ -10,7 +10,7 @@ import { OpenAPIV3 as Doc } from 'openapi-types'
 import { Router } from 'express'
 import type { RequestHandler, ErrorRequestHandler } from 'express'
 import { Ajv } from 'ajv'
-import type { ErrorObject, ValidateFunction } from 'ajv'
+import type { ErrorObject } from 'ajv'
 import addFormatsModule from 'ajv-formats'
 import type { RequestValidation, NormalizedBody, RouteSecurity, SecurityRequirement, SecurityHandlers, SecurityLocals } from './types.js';
 import { normalizeBody, matchContentType, isObject } from './types.js';
@@ -33,13 +33,22 @@ addFormatsModule.default(ajv);
 export type ErrorListItem = { type: 'Body' | 'Query' | 'Params'; errors: ErrorObject[] };
 
 /**
+ * A request or response validator - with the `lazy` option the underlying
+ * ajv validator is only compiled the first time it is called
+ */
+export type Validator = {
+    (data: unknown): boolean;
+    errors?: ErrorObject[] | null;
+};
+
+/**
  * Per-route body validation state, compiled once at route registration:
  * ajv validators keyed by content-type, the normalized map used for
  * content-type matching, and the precomputed supported-types string
  * used in error messages.
  */
 export type CompiledBodyValidation = {
-    validators: Map<string, true | ValidateFunction>;
+    validators: Map<string, true | Validator>;
     matcher: NormalizedBody;
     supported: string;
 };
@@ -160,6 +169,7 @@ const errorHandler: ErrorRequestHandler = (err: unknown, _req, res, _next) => {
  * @param {object}          [opts.openapi] OpenAPI Base Document
  * @param {object}          [opts.prefix] API string Prefix
  * @param {object}          [opts.error] Error Schemas
+ * @param {boolean}         [opts.lazy=false] Compile each validator on first use instead of at route registration
  *
  * @param {URL} [opts.apidoc] apidoc file location
  */
@@ -172,9 +182,56 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
     schemas: Map<string, RequestValidation<TSchema, TSchema, TSchema, TSchema>>
     securityHandlers?: THandlers;
     parsers: Array<RequestHandler>;
+    lazy: boolean;
+    private deferred: Map<string, () => void>;
 
     validationError(method: Doc.HttpMethods, path: string) {
         return new Err(400, null, `Validation Error ${method.toUpperCase()} ${path}`);
+    }
+
+    /**
+     * Build the validator for a schema. With the `lazy` option the ajv
+     * compile is deferred until the validator is first called, or until
+     * `compile()` is called
+     */
+    private validator(schema: TSchema, label: string): Validator {
+        if (!this.lazy) return ajv.compile(schema);
+
+        let compiled: Validator | undefined;
+
+        const resolve = (): Validator => {
+            if (!compiled) {
+                compiled = ajv.compile(schema);
+                this.deferred.delete(label);
+            }
+
+            return compiled;
+        };
+
+        const validator: Validator = (data) => {
+            const fn = resolve();
+            const valid = fn(data);
+            validator.errors = fn.errors;
+            return valid;
+        };
+
+        this.deferred.set(label, () => { resolve(); });
+
+        return validator;
+    }
+
+    /**
+     * Compile every validator deferred by the `lazy` option, throwing on the
+     * first schema that fails to compile
+     */
+    compile(): void {
+        for (const [label, resolve] of this.deferred) {
+            try {
+                resolve();
+            } catch (err) {
+                throw new Error(`${label}: ` + String(err), { cause: err });
+            }
+        }
     }
 
     /**
@@ -185,18 +242,19 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
      * precomputed here so no per-request allocation is needed.
      */
     compileBodyValidators(
-        body: RequestValidation<TSchema, TSchema, TSchema, TSchema>['body']
+        body: RequestValidation<TSchema, TSchema, TSchema, TSchema>['body'],
+        label = 'Body'
     ): CompiledBodyValidation | null {
         const normalized = normalizeBody(body);
         if (!normalized) return null;
 
-        const validators = new Map<string, true | ValidateFunction>();
+        const validators = new Map<string, true | Validator>();
         for (const ct of Object.keys(normalized)) {
             const schema = normalized[ct].schema;
             if (schema === true || schema === undefined) {
                 validators.set(ct, true);
             } else {
-                validators.set(ct, ajv.compile(schema));
+                validators.set(ct, this.validator(schema, `${label} (${ct})`));
             }
         }
 
@@ -251,6 +309,7 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             error?: Record<number, TSchema>;
             openapi?: OpenAPIDocumentInput;
             securityHandlers?: THandlers;
+            lazy?: boolean;
         } = {}
     ) {
         const given: unknown = router;
@@ -260,6 +319,8 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
 
         this.prefix = opts.prefix || '';
         this.securityHandlers = opts.securityHandlers;
+        this.lazy = opts.lazy === true;
+        this.deferred = new Map();
 
         if (opts.logging !== false) {
             const { format = 'combined', ...morganOptions } = typeof opts.logging === 'object' ? opts.logging : {};
@@ -467,10 +528,10 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
      * open response schema (or none) bypass response validation and its
      * clone at request time.
      */
-    private compileResponseValidation(res?: TSchema): ValidateFunction | null {
+    private compileResponseValidation(res: TSchema | undefined, label: string): Validator | null {
         if (!res) return null;
         if (res[Kind] === 'Any' || res[Kind] === 'Unknown') return null;
-        return ajv.compile(res);
+        return this.validator(res, label);
     }
 
     /**
@@ -493,13 +554,14 @@ export default class Schemas<THandlers extends SecurityHandlers = {}> {
             this.docs.push({ method, path }, validation);
             this.schemas.set(`${methodUpper} ${path}`, validation);
 
-            const resValidation = this.compileResponseValidation(validation.res);
-            const paramsValidation = validation.params ? ajv.compile(validation.params) : undefined;
-            const queryValidation = validation.query ? ajv.compile(validation.query) : undefined;
+            const route = `${methodUpper} ${path}`;
+            const resValidation = this.compileResponseValidation(validation.res, `${route}: Response`);
+            const paramsValidation = validation.params ? this.validator(validation.params, `${route}: Params`) : undefined;
+            const queryValidation = validation.query ? this.validator(validation.query, `${route}: Query`) : undefined;
 
             let bodyValidation: CompiledBodyValidation | null = null;
             if (allowBody) {
-                bodyValidation = this.compileBodyValidators(validation.body);
+                bodyValidation = this.compileBodyValidators(validation.body, `${route}: Body`);
             } else if (validation.body) {
                 throw new Error(`Body not allowed`);
             }

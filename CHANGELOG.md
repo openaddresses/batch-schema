@@ -12,6 +12,10 @@
 
 ### Pending Release
 
+### v10.33.0 - 2026-12-31
+
+- :tada: Add optional `lazy` to compile each validator on first use instead of at route registration, and `schema.compile()` to compile whatever is still deferred
+
 ### v10.32.0 - 2026-11-30
 
 - :rocket: Remove unused `glob` dependency

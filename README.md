@@ -249,6 +249,17 @@ const schema = new Schema(<router>, <opts>);
 | `router`          | Instantiated Express router to bind to |
 | `opts`            | Optional Opts Object |
 | `opts.schemas`    | Directory of named schemas |
+| `opts.lazy`       | Compile each validator the first time it is used instead of when its route is registered. Defaults to `false` |
+
+### schema.compile
+
+```
+schema.compile()
+```
+
+With `opts.lazy` a schema that cannot be compiled is not reported until the first request that needs it.
+`schema.compile()` compiles every validator that has not been used yet and throws on the first one that fails,
+naming the route - call it from a test to keep the fail-fast check without paying for it on every start.
 
 
 ### schema.api
